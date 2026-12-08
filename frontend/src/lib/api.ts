@@ -1,12 +1,36 @@
 
 const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8001";
+
+// Common authenticated API request
+export async function apiFetch(
+  endpoint: string,
+  options: RequestInit = {}
+): Promise<Response> {
+  const token =
+    typeof window !== "undefined"
+      ? localStorage.getItem("nyayadesk_access_token")
+      : null;
+
+  const headers = new Headers(options.headers);
+
+  headers.set("Accept", "application/json");
+
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  return fetch(`${API_BASE}${endpoint}`, {
+    ...options,
+    headers,
+  });
+}
 
 async function request<T>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const response = await fetch(`${API_BASE}${endpoint}`, options);
+  const response = await apiFetch(endpoint, options);
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -69,8 +93,8 @@ export const documentAPI = {
     request<any[]>(`/api/v1/documents/case/${caseId}`),
 
   download: async (documentId: number) => {
-    const response = await fetch(
-      `${API_BASE}/api/v1/documents/${documentId}/download`
+    const response = await apiFetch(
+      `/api/v1/documents/${documentId}/download`
     );
 
     if (!response.ok) {
@@ -140,7 +164,6 @@ export const dashboardAPI = {
   getStatistics: () =>
     request<any>("/api/v1/dashboard/statistics"),
 };
-
 
 // ---------------- AI ASSISTANT ----------------
 

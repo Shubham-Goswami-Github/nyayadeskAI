@@ -1,5 +1,7 @@
 "use client";
-
+import { apiFetch } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
+import { LogOut } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -22,8 +24,6 @@ import {
   Gavel,
 } from "lucide-react";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
 
 interface DashboardStats {
   total_cases: number;
@@ -99,6 +99,7 @@ function statusStyle(status: string) {
 }
 
 export default function Home() {
+  const { user, logout } = useAuth();
   const pathname = usePathname();
   const [language, setLanguage] = useState<"EN" | "HI">("EN");
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -135,10 +136,10 @@ export default function Home() {
     // Dashboard statistics
     const loadStats = async () => {
       try {
-        const response = await fetch(
-          `${API_BASE}/api/v1/dashboard/statistics`,
-          { headers, cache: "no-store" }
-        );
+        const response = await apiFetch(
+  "/api/v1/dashboard/statistics",
+  { headers, cache: "no-store" }
+);
 
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
@@ -158,10 +159,10 @@ export default function Home() {
     // Registered cases
     const loadCases = async () => {
       try {
-        const response = await fetch(`${API_BASE}/api/v1/cases/`, {
-          headers,
-          cache: "no-store",
-        });
+        const response = await apiFetch("/api/v1/cases/", {
+  headers,
+  cache: "no-store",
+});
 
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
@@ -179,10 +180,10 @@ export default function Home() {
     // Upcoming hearings
     const loadHearings = async () => {
       try {
-        const response = await fetch(
-          `${API_BASE}/api/v1/hearings/upcoming?days=30`,
-          { headers, cache: "no-store" }
-        );
+        const response = await apiFetch(
+  "/api/v1/hearings/upcoming?days=30",
+  { headers, cache: "no-store" }
+);
 
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
@@ -411,15 +412,29 @@ export default function Home() {
                 <Bell size={21} />
               </button>
 
-              <div className="hidden items-center gap-3 border-l border-slate-200 pl-5 sm:flex">
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-green-100 font-bold text-green-800">
-                  A
-                </div>
-                <div>
-                  <p className="text-sm font-semibold">Admin User</p>
-                  <p className="text-xs text-slate-500">Administrator</p>
-                </div>
-              </div>
+   <div className="flex items-center gap-2 border-l border-slate-200 pl-2 sm:gap-3 sm:pl-4">        
+  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-green-100 font-bold text-green-800">
+    {user?.full_name?.charAt(0)?.toUpperCase() || "U"}
+  </div>
+
+  <div className="max-w-[150px]">
+    <p className="truncate text-sm font-semibold text-slate-800">
+      {user?.full_name || "User"}
+    </p>
+    <p className="truncate text-xs text-slate-500">
+      {user?.roles?.join(", ") || "User"}
+    </p>
+  </div>
+
+  <button
+    onClick={logout}
+    title="Logout"
+    aria-label="Logout"
+    className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600"
+  >
+    <LogOut size={19} />
+  </button>
+</div>
             </div>
           </header>
 
@@ -429,7 +444,9 @@ export default function Home() {
             <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div>
                 <p className="text-sm font-semibold text-green-800">
-                  {hindi ? "नमस्कार, एडमिन" : "Welcome back, Admin"}
+                  {hindi
+  ? `नमस्कार, ${user?.full_name || "उपयोगकर्ता"}`
+  : `Welcome back, ${user?.full_name || "User"}`}
                 </p>
 
                 <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
