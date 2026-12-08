@@ -3,14 +3,18 @@ import uuid
 import io
 import zipfile
 from pathlib import Path
-from fastapi.responses import FileResponse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter, Depends, File, Form, HTTPException,
+    UploadFile, status
+)
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.models import Case, CaseDocument
+from app.core.permissions import get_accessible_district_ids
 
 
 router = APIRouter(
@@ -21,8 +25,53 @@ router = APIRouter(
 STORAGE_DIR = Path("storage/case_documents").resolve()
 
 ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx"}
+MAX_FILE_SIZE = 20 * 1024 * 1024
 
-MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
+
+def get_accessible_case(
+    case_id: int,
+    db: Session,
+    district_ids: list[int] | None
+):
+    query = select(Case).where(Case.id == case_id)
+
+    if district_ids is not None:
+        query = query.where(Case.district_id.in_(district_ids))
+
+    case = db.scalar(query)
+
+    if not case:
+        raise HTTPException(
+            status_code=404,
+            detail="Case not found or you do not have access to it."
+        )
+
+    return case
+
+
+def get_accessible_document(
+    document_id: int,
+    db: Session,
+    district_ids: list[int] | None
+):
+    query = (
+        select(CaseDocument)
+        .join(Case, CaseDocument.case_id == Case.id)
+        .where(CaseDocument.id == document_id)
+    )
+
+    if district_ids is not None:
+        query = query.where(Case.district_id.in_(district_ids))
+
+    document = db.scalar(query)
+
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found or you do not have access to it."
+        )
+
+    return document
 
 
 def validate_document_content(extension: str, content: bytes) -> bool:
@@ -31,10 +80,7 @@ def validate_document_content(extension: str, content: bytes) -> bool:
         return content.startswith(b"%PDF-")
 
     elif extension == ".doc":
-        # Microsoft Office Compound File signature
-        return content.startswith(
-            bytes.fromhex("D0CF11E0A1B11AE1")
-        )
+        return content.startswith(bytes.fromhex("D0CF11E0A1B11AE1"))
 
     elif extension == ".docx":
         try:
@@ -52,6 +98,7 @@ def validate_document_content(extension: str, content: bytes) -> bool:
     return False
 
 
+# Upload document
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 async def upload_document(
     case_id: int = Form(...),
@@ -59,23 +106,15 @@ async def upload_document(
     document_type: str = Form(...),
     description: str | None = Form(None),
     file: UploadFile = File(...),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    district_ids: list[int] | None = Depends(get_accessible_district_ids)
 ):
-    case = db.get(Case, case_id)
-
-    if not case:
-        raise HTTPException(
-            status_code=404,
-            detail="Case not found."
-        )
+    get_accessible_case(case_id, db, district_ids)
 
     original_filename = Path(file.filename or "").name
 
     if not original_filename:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid filename."
-        )
+        raise HTTPException(status_code=400, detail="Invalid filename.")
 
     extension = Path(original_filename).suffix.lower()
 
@@ -88,10 +127,7 @@ async def upload_document(
     content = await file.read(MAX_FILE_SIZE + 1)
 
     if not content:
-        raise HTTPException(
-            status_code=400,
-            detail="Uploaded file is empty."
-        )
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
@@ -104,10 +140,9 @@ async def upload_document(
             status_code=400,
             detail="The uploaded file content does not match its file type."
         )
+
     stored_filename = f"{uuid.uuid4().hex}{extension}"
-
     STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-
     file_path = STORAGE_DIR / stored_filename
 
     try:
@@ -149,24 +184,21 @@ async def upload_document(
     finally:
         await file.close()
 
+
+# List documents of an accessible case
 @router.get("/case/{case_id}")
 def get_case_documents(
     case_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    district_ids: list[int] | None = Depends(get_accessible_district_ids)
 ):
-    case = db.get(Case, case_id)
-
-    if not case:
-        raise HTTPException(
-            status_code=404,
-            detail="Case not found."
-        )
+    get_accessible_case(case_id, db, district_ids)
 
     documents = db.scalars(
         select(CaseDocument)
         .where(
             CaseDocument.case_id == case_id,
-            CaseDocument.is_deleted == False
+            CaseDocument.is_deleted.is_(False)
         )
         .order_by(CaseDocument.uploaded_at.desc())
     ).all()
@@ -186,22 +218,21 @@ def get_case_documents(
         for document in documents
     ]
 
+
+# Download document
 @router.get("/{document_id}/download")
 def download_document(
     document_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    district_ids: list[int] | None = Depends(get_accessible_district_ids)
 ):
-    document = db.get(CaseDocument, document_id)
+    document = get_accessible_document(document_id, db, district_ids)
 
-    if not document or document.is_deleted:
-        raise HTTPException(
-            status_code=404,
-            detail="Document not found."
-        )
+    if document.is_deleted:
+        raise HTTPException(status_code=404, detail="Document not found.")
 
     file_path = Path(document.storage_path).resolve()
 
-    # Ensure the file is inside the document storage directory.
     if not file_path.is_relative_to(STORAGE_DIR):
         raise HTTPException(
             status_code=400,
@@ -220,18 +251,15 @@ def download_document(
         filename=document.original_filename
     )
 
+
+# Soft-delete document
 @router.delete("/{document_id}")
 def soft_delete_document(
     document_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    district_ids: list[int] | None = Depends(get_accessible_district_ids)
 ):
-    document = db.get(CaseDocument, document_id)
-
-    if not document:
-        raise HTTPException(
-            status_code=404,
-            detail="Document not found."
-        )
+    document = get_accessible_document(document_id, db, district_ids)
 
     if document.is_deleted:
         raise HTTPException(
@@ -240,7 +268,6 @@ def soft_delete_document(
         )
 
     document.is_deleted = True
-
     db.commit()
 
     return {
@@ -249,18 +276,15 @@ def soft_delete_document(
         "is_deleted": document.is_deleted
     }
 
+
+# Restore document
 @router.post("/{document_id}/restore")
 def restore_document(
     document_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    district_ids: list[int] | None = Depends(get_accessible_district_ids)
 ):
-    document = db.get(CaseDocument, document_id)
-
-    if not document:
-        raise HTTPException(
-            status_code=404,
-            detail="Document not found."
-        )
+    document = get_accessible_document(document_id, db, district_ids)
 
     if not document.is_deleted:
         raise HTTPException(
@@ -269,7 +293,6 @@ def restore_document(
         )
 
     document.is_deleted = False
-
     db.commit()
     db.refresh(document)
 

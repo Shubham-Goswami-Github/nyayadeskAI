@@ -5,21 +5,19 @@ from alembic import context
 
 from app.core.config import settings
 from app.db.session import Base, engine
-from app.models import Case
+import app.models
 
-# Alembic configuration
+
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Database models metadata
+
 target_metadata = Base.metadata
 
 
 def run_migrations_offline():
-    """Run migrations without a database connection."""
-
     context.configure(
         url=settings.DATABASE_URL,
         target_metadata=target_metadata,
@@ -33,8 +31,6 @@ def run_migrations_offline():
 
 
 def run_migrations_online():
-    """Run migrations using the existing database engine."""
-
     with engine.connect() as connection:
         context.configure(
             connection=connection,

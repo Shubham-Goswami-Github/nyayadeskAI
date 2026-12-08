@@ -10,6 +10,7 @@ from app.schemas.activity_schema import (
     ActivityUpdate,
     ActivityResponse
 )
+from app.core.permissions import get_accessible_district_ids
 
 
 router = APIRouter(
@@ -18,6 +19,53 @@ router = APIRouter(
 )
 
 
+def get_accessible_case(
+    case_id: int,
+    db: Session,
+    district_ids: list[int] | None
+):
+    query = select(Case).where(Case.id == case_id)
+
+    if district_ids is not None:
+        query = query.where(Case.district_id.in_(district_ids))
+
+    case = db.scalar(query)
+
+    if not case:
+        raise HTTPException(
+            status_code=404,
+            detail="Case not found or you do not have access to it."
+        )
+
+    return case
+
+
+def get_accessible_activity(
+    activity_id: int,
+    db: Session,
+    district_ids: list[int] | None
+):
+    query = (
+        select(CaseActivity)
+        .join(Case, CaseActivity.case_id == Case.id)
+        .where(CaseActivity.id == activity_id)
+    )
+
+    if district_ids is not None:
+        query = query.where(Case.district_id.in_(district_ids))
+
+    activity = db.scalar(query)
+
+    if not activity:
+        raise HTTPException(
+            status_code=404,
+            detail="Activity not found or you do not have access to it."
+        )
+
+    return activity
+
+
+# Create activity
 @router.post(
     "/case/{case_id}",
     response_model=ActivityResponse,
@@ -26,15 +74,10 @@ router = APIRouter(
 def create_activity(
     case_id: int,
     activity_data: ActivityCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    district_ids: list[int] | None = Depends(get_accessible_district_ids)
 ):
-    case = db.get(Case, case_id)
-
-    if not case:
-        raise HTTPException(
-            status_code=404,
-            detail="Case not found."
-        )
+    get_accessible_case(case_id, db, district_ids)
 
     activity = CaseActivity(
         case_id=case_id,
@@ -48,42 +91,41 @@ def create_activity(
     return activity
 
 
+# Get activities of an accessible case
 @router.get(
     "/case/{case_id}",
     response_model=list[ActivityResponse]
 )
 def get_case_activities(
     case_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    district_ids: list[int] | None = Depends(get_accessible_district_ids)
 ):
-    case = db.get(Case, case_id)
-
-    if not case:
-        raise HTTPException(
-            status_code=404,
-            detail="Case not found."
-        )
+    get_accessible_case(case_id, db, district_ids)
 
     activities = db.scalars(
         select(CaseActivity)
         .where(
             CaseActivity.case_id == case_id,
-            CaseActivity.is_deleted == False
+            CaseActivity.is_deleted.is_(False)
         )
         .order_by(CaseActivity.activity_date.desc())
     ).all()
 
     return activities
 
+
+# Update activity
 @router.put("/{activity_id}", response_model=ActivityResponse)
 def update_activity(
     activity_id: int,
     activity_data: ActivityUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    district_ids: list[int] | None = Depends(get_accessible_district_ids)
 ):
-    activity = db.get(CaseActivity, activity_id)
+    activity = get_accessible_activity(activity_id, db, district_ids)
 
-    if not activity or activity.is_deleted:
+    if activity.is_deleted:
         raise HTTPException(
             status_code=404,
             detail="Activity not found."
@@ -91,19 +133,14 @@ def update_activity(
 
     update_data = activity_data.model_dump(exclude_unset=True)
 
-    for field, value in update_data.items():
-        setattr(activity, field, value)
-
-    # Validate the combined dates, including unchanged values.
-    activity_date = (
+    activity_date = update_data.get(
+        "activity_date",
         activity.activity_date
-        if "activity_date" not in update_data
-        else update_data["activity_date"]
     )
-    next_hearing_date = (
+
+    next_hearing_date = update_data.get(
+        "next_hearing_date",
         activity.next_hearing_date
-        if "next_hearing_date" not in update_data
-        else update_data["next_hearing_date"]
     )
 
     if (
@@ -115,24 +152,23 @@ def update_activity(
             detail="Next hearing date cannot be before activity date."
         )
 
+    for field, value in update_data.items():
+        setattr(activity, field, value)
+
     db.commit()
     db.refresh(activity)
 
     return activity
 
 
+# Soft-delete activity
 @router.delete("/{activity_id}")
 def soft_delete_activity(
     activity_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    district_ids: list[int] | None = Depends(get_accessible_district_ids)
 ):
-    activity = db.get(CaseActivity, activity_id)
-
-    if not activity:
-        raise HTTPException(
-            status_code=404,
-            detail="Activity not found."
-        )
+    activity = get_accessible_activity(activity_id, db, district_ids)
 
     if activity.is_deleted:
         raise HTTPException(
@@ -141,7 +177,6 @@ def soft_delete_activity(
         )
 
     activity.is_deleted = True
-
     db.commit()
 
     return {

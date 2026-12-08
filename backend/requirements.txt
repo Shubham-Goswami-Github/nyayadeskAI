@@ -10,3 +10,7 @@ groq
 pypdf
 python-docx
 python-dotenv
+
+python-jose[cryptography]
+email-validator
+pwdlib[argon2]
